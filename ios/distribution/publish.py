@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 BUNDLE = "local.axiomint.privateapp"
+SOURCE_ID = "local.axiomint.privateapp.source"
 APP = "Payload/AxiomINT.app/"
 ICON = Path(__file__).with_name("icon.png")
 NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+){0,2}")
@@ -47,7 +48,8 @@ def publish(ipa, destination, base_url):
     base_url = base_url.rstrip("/")
     record = {
         "version": version, "buildVersion": build, "size": len(content), "minOSVersion": minimum,
-        "date": datetime.now(timezone.utc).isoformat(), "downloadURL": f"{base_url}/{filename}",
+        "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "downloadURL": f"{base_url}/{filename}", "sha256": digest,
     }
     destination.mkdir(parents=True, exist_ok=True)
     source = destination / "source.json"
@@ -59,7 +61,7 @@ def publish(ipa, destination, base_url):
             if latest["downloadURL"] == record["downloadURL"] and (destination / filename).read_bytes() == content:
                 return source
             raise ValueError("No se publicará un número de versión igual o anterior")
-    catalog = {"name": "AxiomINT privado", "apps": [{
+    catalog = {"name": "AxiomINT privado", "identifier": SOURCE_ID, "apps": [{
         "name": "AxiomINT", "bundleIdentifier": BUNDLE, "developerName": "AxiomINT",
         "localizedDescription": "Cliente privado de solo lectura para AxiomINT mediante Tailscale.",
         "iconURL": f"{base_url}/icon.png", "tintColor": "#7AF2CC",

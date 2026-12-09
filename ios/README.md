@@ -4,6 +4,8 @@ Proyecto nativo SwiftUI para iPhone (iOS 17 o posterior). No usa un WebView ni r
 
 La contraseña solo se envía al servidor HTTPS introducido y la sesión queda en memoria. No se siguen redirecciones HTTP ni se guarda la respuesta financiera en caché de disco. El selector de apps no muestra la pantalla privada. Si se pierde la sesión, se ocultan los datos. El servidor conserva las comprobaciones Tailscale, Owner y mismo origen.
 
+**Explorar AxiomINT** reúne Assistant, Radar, seguimiento, Learning, Strategy Lab, Shadow, Replay, diarios, avisos, preparación, recursos y Centro de Desarrollo. El estado de la prueba Live es informativo. No incorpora firma de órdenes ni notificaciones push nativas. Assistant usa el historial Owner del mismo canal Mobile, incluido el borrado confirmado de ese historial.
+
 ## Prueba en un iPhone propio
 
 1. En un Mac con Xcode, abre [AxiomINT.xcodeproj](AxiomINT.xcodeproj). En Signing & Capabilities elige tu equipo de firma personal. Si el identificador de la app ya se utiliza en otro equipo, cámbialo.

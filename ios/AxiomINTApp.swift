@@ -7,6 +7,13 @@ private struct Overview: Decodable {
         let nextOpen: String?
     }
 
+    struct Headline: Decodable {
+        let title: String
+        let source: String
+        let when: String?
+    }
+
+    let news: [Headline]?
     let asOf: String
     let decision: String
     let market: Market
@@ -20,6 +27,23 @@ private enum AccountMode: String, CaseIterable {
 }
 
 private struct Finance: Decodable {
+    struct Movement: Decodable {
+        let kind: String?
+        let symbol: String?
+        let at: String?
+        let amount: String?
+        let qty: String?
+        let price: String?
+
+        var title: String {
+            switch kind {
+            case "CSD": "Depósito"
+            case "CSW": "Retiro"
+            default: [kind, symbol].compactMap { $0 }.joined(separator: " · ")
+            }
+        }
+    }
+
     struct EquityPoint: Decodable {
         let at: String
         let value: String
@@ -41,6 +65,63 @@ private struct Finance: Decodable {
     let balancesAt: String?
     let balances: Balances?
     let equitySeries: [EquityPoint]?
+    let movements: [Movement]?
+    let movementsAt: String?
+}
+
+private enum SectionID: String, CaseIterable, Identifiable {
+    case radar, watchlist, learning, strategies, shadow, readiness, notifications, resources, approvals
+    case liveJournal = "journal-live"
+    case paperJournal = "journal-paper"
+    case development = "development-center"
+    case history = "assistant-history"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .radar: "Radar"
+        case .watchlist: "Seguimiento"
+        case .learning: "Aprendizaje"
+        case .strategies: "Strategy Lab"
+        case .shadow: "Shadow"
+        case .readiness: "Preparación operativa"
+        case .notifications: "Avisos"
+        case .resources: "Recursos"
+        case .approvals: "Ensayos"
+        case .liveJournal: "Diario Live"
+        case .paperJournal: "Diario Paper · Simulado"
+        case .development: "Centro de Desarrollo"
+        case .history: "Assistant"
+        }
+    }
+}
+
+private struct WorkspaceSection: Decodable {
+    struct Row: Decodable {
+        let title: String
+        let detail: String?
+        let at: String?
+    }
+
+    let source: String?
+    let scope: String?
+    let asOf: String?
+    let rows: [Row]
+    let count: Int?
+    let step: Int?
+}
+
+private struct LiveTrialStatus: Decodable {
+    struct Proposal: Decodable {
+        let symbol: String
+        let state: String
+        let totalCents: Int
+        let expires: String
+    }
+
+    let armed: Bool
+    let proposal: Proposal?
 }
 
 private struct Owner: Decodable {
@@ -89,15 +170,21 @@ private struct AxiomClient {
         session = URLSession(configuration: settings, delegate: NoRedirects(), delegateQueue: nil)
     }
 
-    func request(_ route: String, method: String = "GET", password: String? = nil) async throws -> Data {
-        var request = URLRequest(url: base.appending(path: "mobile/api/\(route)"))
+    func request(
+        _ route: String, method: String = "GET", body: [String: String]? = nil,
+        query: [URLQueryItem] = [], turnID: String? = nil
+    ) async throws -> Data {
+        var url = base.appending(path: "mobile/api/\(route)")
+        if !query.isEmpty { url.append(queryItems: query) }
+        var request = URLRequest(url: url)
         request.httpMethod = method
         if method != "GET" {
             request.setValue(base.absoluteString, forHTTPHeaderField: "Origin")
         }
-        if let password {
+        if let turnID { request.setValue(turnID, forHTTPHeaderField: "Idempotency-Key") }
+        if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(["password": password])
+            request.httpBody = try JSONEncoder().encode(body)
         }
         let (data, response) = try await session.data(for: request)
         switch (response as? HTTPURLResponse)?.statusCode {
@@ -136,7 +223,7 @@ private final class Workspace: ObservableObject {
         message = nil
         do {
             let connection = try AxiomClient(host: host)
-            let response = try await connection.request("session", method: "POST", password: password)
+            let response = try await connection.request("session", method: "POST", body: ["password": password])
             guard try connection.decode(Owner.self, from: response).role == "Owner" else {
                 throw AccessError.unauthorized
             }
@@ -174,6 +261,60 @@ private final class Workspace: ObservableObject {
         } catch {
             clear()
             message = "Sesión cerrada en este iPhone. No se pudo confirmar la revocación en el servidor."
+        }
+    }
+
+    func section(_ section: SectionID) async throws -> WorkspaceSection {
+        try await privateCall {
+            let data = try await $0.request(
+                "workspace/\(section.rawValue)", query: [URLQueryItem(name: "lang", value: "es")]
+            )
+            return try $0.decode(WorkspaceSection.self, from: data)
+        }
+    }
+
+    func liveTrialStatus() async throws -> LiveTrialStatus {
+        try await privateCall { try await $0.read("live-trial", as: LiveTrialStatus.self) }
+    }
+
+    func ask(_ question: String, turnID: String) async throws {
+        try await privateCall {
+            _ = try await $0.request("chat", method: "POST", body: ["question": question],
+                                     query: [URLQueryItem(name: "lang", value: "es")], turnID: turnID)
+        }
+    }
+
+    func clearHistory() async throws {
+        try await privateCall { _ = try await $0.request("chat/history", method: "DELETE") }
+    }
+
+    func replay(symbol: String, start: Date, end: Date, minutes: Int, step: Int) async throws -> WorkspaceSection {
+        let format = DateFormatter()
+        format.calendar = Calendar(identifier: .gregorian)
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd"
+        let query = [
+            URLQueryItem(name: "symbol", value: symbol),
+            URLQueryItem(name: "start", value: format.string(from: start)),
+            URLQueryItem(name: "end", value: format.string(from: end)),
+            URLQueryItem(name: "minutes", value: String(minutes)),
+            URLQueryItem(name: "step", value: String(step))
+        ]
+        return try await privateCall {
+            let data = try await $0.request("replay", query: query)
+            return try $0.decode(WorkspaceSection.self, from: data)
+        }
+    }
+
+    private func privateCall<Result>(_ call: (AxiomClient) async throws -> Result) async throws -> Result {
+        guard let client else { throw AccessError.unauthorized }
+        do {
+            let result = try await call(client)
+            guard self.client?.session === client.session else { throw AccessError.unauthorized }
+            return result
+        } catch AccessError.unauthorized {
+            if self.client?.session === client.session { clear() }
+            throw AccessError.unauthorized
         }
     }
 
@@ -222,6 +363,7 @@ private struct Home: View {
     @StateObject private var workspace = Workspace()
     @AppStorage("privateHost") private var host = ""
     @State private var password = ""
+    @State private var showWorkspace = false
     @Environment(\.scenePhase) private var scenePhase
 
     private let ink = Color(red: 0.035, green: 0.063, blue: 0.092)
@@ -235,6 +377,15 @@ private struct Home: View {
                 header
                 if workspace.signedIn {
                     summary
+                    Button {
+                        showWorkspace = true
+                    } label: {
+                        Label("Explorar AxiomINT", systemImage: "square.grid.2x2")
+                            .frame(maxWidth: .infinity, minHeight: 30)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(mint)
+                    .foregroundStyle(ink)
                 } else {
                     signInCard
                 }
@@ -255,6 +406,12 @@ private struct Home: View {
         .background(ink.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .privacySensitive()
+        .sheet(isPresented: $showWorkspace) {
+            ResearchHub(workspace: workspace)
+        }
+        .onChange(of: workspace.signedIn) { _, signedIn in
+            if !signedIn { showWorkspace = false }
+        }
         .overlay {
             if scenePhase != .active {
                 ink.ignoresSafeArea().overlay { Text("AxiomINT").font(.headline) }
@@ -360,6 +517,9 @@ private struct Home: View {
                 if let holdings = finance.balances?.positions {
                     positions(holdings)
                 }
+                if let movements = finance.movements {
+                    movementList(movements, at: finance.movementsAt)
+                }
             }
             if let overview = workspace.overview {
                 VStack(alignment: .leading, spacing: 10) {
@@ -372,8 +532,50 @@ private struct Home: View {
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(panel, in: RoundedRectangle(cornerRadius: 18))
+                if let news = overview.news, !news.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Noticias recientes").font(.headline).accessibilityAddTraits(.isHeader)
+                        ForEach(Array(news.enumerated()), id: \.offset) { item in
+                            if item.offset > 0 { Divider() }
+                            Text(item.element.title)
+                            Text("\(item.element.source) · \(dateLabel(item.element.when))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(panel, in: RoundedRectangle(cornerRadius: 18))
+                }
             }
         }
+    }
+
+    private func movementList(_ items: [Finance.Movement], at: String?) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Movimientos recientes").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("Última sincronización: \(dateLabel(at))")
+                .font(.caption).foregroundStyle(.secondary)
+            if items.isEmpty { Text("Sin movimientos recientes").foregroundStyle(.secondary) }
+            ForEach(Array(items.enumerated()), id: \.offset) { item in
+                let movement = item.element
+                if item.offset > 0 { Divider() }
+                LabeledContent {
+                    if let qty = movement.qty, let price = movement.price {
+                        Text("\(qty) × \(currency(price))").monospacedDigit()
+                    } else {
+                        Text(currency(movement.amount)).monospacedDigit()
+                    }
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text(movement.title.isEmpty ? "Movimiento" : movement.title)
+                        Text(dateLabel(movement.at)).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(panel, in: RoundedRectangle(cornerRadius: 18))
     }
 
     private func portfolioCard(_ finance: Finance) -> some View {
@@ -489,5 +691,301 @@ private struct Home: View {
         if let date = parser.date(from: raw) { return date }
         parser.formatOptions = [.withInternetDateTime]
         return parser.date(from: raw)
+    }
+}
+
+@MainActor
+private struct ResearchHub: View {
+    @ObservedObject var workspace: Workspace
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Assistant") {
+                    link(.history, icon: "bubble.left.and.text.bubble.right")
+                }
+                Section("Mercados e investigación") {
+                    link(.radar, icon: "scope")
+                    link(.watchlist, icon: "list.bullet")
+                    link(.strategies, icon: "chart.bar.xaxis")
+                    link(.learning, icon: "brain")
+                    link(.shadow, icon: "waveform.path")
+                    NavigationLink {
+                        ReplayPage(workspace: workspace)
+                    } label: {
+                        Label("Market Replay", systemImage: "clock.arrow.circlepath")
+                    }
+                }
+                Section("Actividad") {
+                    link(.liveJournal, icon: "book.closed")
+                    link(.paperJournal, icon: "book.closed")
+                    link(.approvals, icon: "checklist")
+                    NavigationLink {
+                        TrialStatusPage(workspace: workspace)
+                    } label: {
+                        Label("Prueba Live · Solo lectura", systemImage: "shield.lefthalf.filled")
+                    }
+                    link(.readiness, icon: "shield")
+                    link(.notifications, icon: "bell")
+                }
+                Section("Sistema") {
+                    link(.resources, icon: "cpu")
+                    link(.development, icon: "hammer")
+                }
+            }
+            .navigationTitle("Explorar")
+            .toolbar { Button("Cerrar") { dismiss() } }
+        }
+        .privacySensitive()
+        .overlay {
+            if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() }
+        }
+    }
+
+    private func link(_ section: SectionID, icon: String) -> some View {
+        NavigationLink {
+            SectionPage(workspace: workspace, section: section)
+        } label: {
+            Label(section.title, systemImage: icon)
+        }
+    }
+}
+
+@MainActor
+private struct SectionPage: View {
+    @ObservedObject var workspace: Workspace
+    let section: SectionID
+    @State private var data: WorkspaceSection?
+    @State private var draft = ""
+    @State private var pending: (question: String, id: String)?
+    @State private var busy = false
+    @State private var error: String?
+    @State private var confirmingDelete = false
+
+    var body: some View {
+        List {
+            if section == .history {
+                Section {
+                    TextField("Pregunta al Assistant", text: $draft, axis: .vertical)
+                        .lineLimit(2...4)
+                        .disabled(busy)
+                    Button("Enviar", systemImage: "arrow.up.circle") { send() }
+                        .disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                  || draft.utf16.count > 600)
+                }
+            }
+            if let data { EvidenceRows(data: data) }
+            if busy { ProgressView() }
+            if let error {
+                Text(error).foregroundStyle(.secondary)
+                Button("Actualizar") { Task { await refresh() } }.disabled(busy)
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle(section.title)
+        .task { await refresh() }
+        .refreshable { await refresh() }
+        .toolbar {
+            if section == .history {
+                Button(role: .destructive) {
+                    confirmingDelete = true
+                } label: {
+                    Label("Borrar historial", systemImage: "trash")
+                }
+                .disabled(busy || data?.rows.isEmpty != false)
+            }
+        }
+        .confirmationDialog("¿Borrar la conversación de Mobile?", isPresented: $confirmingDelete) {
+            Button("Borrar historial", role: .destructive) {
+                Task {
+                    await run {
+                        try await workspace.clearHistory()
+                        pending = nil
+                        data = nil
+                        data = try await workspace.section(section)
+                    }
+                }
+            }
+        }
+    }
+
+    private func send() {
+        Task {
+            await run {
+                let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                if pending?.question != question {
+                    pending = (question, UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
+                }
+                guard let turn = pending, !question.isEmpty else { return }
+                try await workspace.ask(turn.question, turnID: turn.id)
+                pending = nil
+                draft = ""
+                data = try await workspace.section(section)
+            }
+        }
+    }
+
+    private func refresh() async {
+        await run { data = try await workspace.section(section) }
+    }
+
+    private func run(_ operation: () async throws -> Void) async {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            try await operation()
+        } catch is CancellationError {
+            return
+        } catch let failure {
+            data = nil
+            error = (failure as? AccessError)?.localizedDescription ?? "No se pudo cargar esta sección."
+        }
+    }
+}
+
+private struct EvidenceRows: View {
+    let data: WorkspaceSection
+
+    var body: some View {
+        Section {
+            if let source = data.source { LabeledContent("Fuente", value: source) }
+            if let scope = data.scope { Text(scope) }
+            if let asOf = data.asOf { LabeledContent("Corte", value: asOf) }
+        }
+        Section {
+            if data.rows.isEmpty { Text("No hay registros disponibles.").foregroundStyle(.secondary) }
+            ForEach(Array(data.rows.enumerated()), id: \.offset) { item in
+                let row = item.element
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(row.title).font(.headline)
+                    if let detail = row.detail { Text(detail) }
+                    if let at = row.at { Text(at).font(.caption).foregroundStyle(.secondary) }
+                }
+                .padding(.vertical, 4)
+                .textSelection(.enabled)
+            }
+        }
+    }
+}
+
+@MainActor
+private struct ReplayPage: View {
+    @ObservedObject var workspace: Workspace
+    @State private var symbol = "SPY"
+    @State private var start = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
+    @State private var end = Date()
+    @State private var minutes = 0
+    @State private var data: WorkspaceSection?
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        List {
+            Section("Archivo histórico · NO TRADE") {
+                TextField("Símbolo", text: $symbol)
+                    .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                DatePicker("Inicio", selection: $start, displayedComponents: .date)
+                DatePicker("Fin", selection: $end, displayedComponents: .date)
+                Picker("Intervalo", selection: $minutes) {
+                    Text("Diario").tag(0)
+                    Text("15 min").tag(15)
+                }
+                Button("Abrir archivo guardado") { Task { await load(0) } }
+                    .disabled(busy || start > end || symbol.uppercased().range(
+                        of: "^[A-Z]{1,5}$", options: .regularExpression
+                    ) == nil)
+            }
+            if let data {
+                if let step = data.step, let count = data.count {
+                    Section {
+                        LabeledContent("Vela", value: "\(step + 1) / \(count)")
+                        HStack {
+                            Button("Anterior") { Task { await load(step - 1) } }
+                                .disabled(step == 0 || busy)
+                            Spacer()
+                            Button("Siguiente") { Task { await load(step + 1) } }
+                                .disabled(step >= min(count - 1, 200) || busy)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                EvidenceRows(data: data)
+            }
+            if busy { ProgressView() }
+            if let error { Text(error).foregroundStyle(.secondary) }
+        }
+        .navigationTitle("Market Replay")
+        .onChange(of: symbol) { _, _ in data = nil }
+        .onChange(of: start) { _, _ in data = nil }
+        .onChange(of: end) { _, _ in data = nil }
+        .onChange(of: minutes) { _, _ in data = nil }
+    }
+
+    private func load(_ step: Int) async {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        let current = (symbol, start, end, minutes)
+        do {
+            let reply = try await workspace.replay(
+                symbol: current.0.uppercased(), start: current.1, end: current.2, minutes: current.3, step: step
+            )
+            if current == (symbol, start, end, minutes) { data = reply }
+        } catch is CancellationError {
+            return
+        } catch {
+            data = nil
+            self.error = "No se pudo abrir el archivo. Comprueba el intervalo y las fechas."
+        }
+    }
+}
+
+@MainActor
+private struct TrialStatusPage: View {
+    @ObservedObject var workspace: Workspace
+    @State private var status: LiveTrialStatus?
+    @State private var failed = false
+
+    var body: some View {
+        List {
+            if let status {
+                Section("Alpaca Live · Solo lectura") {
+                    LabeledContent("Ejecutor", value: status.armed ? "Armado" : "Desarmado")
+                    if let proposal = status.proposal {
+                        LabeledContent("Símbolo", value: proposal.symbol)
+                        LabeledContent("Estado registrado", value: proposal.state)
+                        LabeledContent("Máximo con cargos", value: (Decimal(proposal.totalCents) / 100)
+                            .formatted(.currency(code: "USD")))
+                        LabeledContent("Vence", value: proposal.expires)
+                    } else {
+                        Text("No hay una propuesta disponible.")
+                    }
+                }
+            } else if failed {
+                Text("No se pudo consultar la prueba Live.")
+            } else {
+                ProgressView()
+            }
+        }
+        .navigationTitle("Prueba Live")
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    private func load() async {
+        do {
+            status = try await workspace.liveTrialStatus()
+            failed = false
+        } catch is CancellationError {
+            return
+        } catch {
+            status = nil
+            failed = true
+        }
     }
 }
