@@ -24,10 +24,12 @@ case $# in
   *) exit 2 ;;
 esac
 
+build_number="${GITHUB_RUN_NUMBER:-1}.${GITHUB_RUN_ATTEMPT:-1}"
+[[ $build_number =~ ^[0-9]+\.[0-9]+$ ]] || exit 2
 xcodebuild -version
 xcodebuild -project "$root/AxiomINT.xcodeproj" -scheme AxiomINT \
   -configuration "$configuration" -sdk "$sdk" -destination "$destination" \
-  -derivedDataPath "$build" CODE_SIGNING_ALLOWED=NO build
+  -derivedDataPath "$build" CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$build_number" build
 
 app="$build/Build/Products/$configuration-$sdk/AxiomINT.app"
 test -s "$app/AxiomINT"

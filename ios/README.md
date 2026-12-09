@@ -20,3 +20,15 @@ El workflow manual de [compilación iOS](../.github/workflows/ios-build.yml) usa
 No se configuró ningún remoto. Para ejecutarlo sin transferir el repositorio completo, usa un repositorio privado que contenga solamente `ios/` y ese workflow, en su rama predeterminada. No incluyas bases, credenciales, hostnames privados ni el historial del backend. Verifica la cuota incluida antes de lanzar el job. La firma para instalar en el iPhone se hace aparte.
 
 Si no tienes Mac propio, puedes firmar el IPA localmente desde Windows mediante [AltStore Classic](https://faq.altstore.io/altstore-classic/how-to-install-altstore-windows). Es una herramienta de terceros que pide autenticación con tu cuenta Apple en tu PC; no ingreses esa cuenta en GitHub. La firma personal gratuita caduca y necesita renovación periódica. No desactives protecciones del sistema para instalarla.
+
+## Actualizaciones sin descargar el IPA manualmente en el iPhone
+
+Para una fuente privada de **AltStore Classic** (no PAL), el build de dispositivo incorpora el número de ejecución e intento de GitHub. El mantenedor publica cada binario aprobado con:
+
+```bash
+python3 ios/distribution/publish.py /ruta/AxiomINT-unsigned.ipa /ruta/catalogo 'https://equipo.tailnet.ts.net:8443'
+```
+
+El script lee el identificador y las versiones directamente del IPA, publica bajo nombres inmutables y reemplaza el catálogo al final. El directorio contiene únicamente el catálogo, icono y paquetes. Es para un listener independiente de la web existente, expuesto **solo a un tailnet con acceso limitado al Owner**, nunca por Funnel ni en un repositorio público. La publicación y el acceso completo aún deben probarse con un IPA real y AltStore.
+
+En el iPhone, agrega el enlace terminado en `/source.json` una sola vez en **AltStore → Browse → Sources**. Las siguientes compilaciones publicadas aparecerán como actualizaciones en AltStore. La firma/renovación sigue dependiendo de AltServer. La creación del catálogo no automatiza la descarga de artefactos de un repositorio privado: esa parte necesita un acceso de lectura separado o que quien publica aporte el IPA generado.
