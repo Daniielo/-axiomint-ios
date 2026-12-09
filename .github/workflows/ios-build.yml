@@ -2,12 +2,17 @@ name: AxiomINT iPhone build
 
 on:
   workflow_dispatch:
+    inputs:
+      iphone:
+        description: Build an unsigned IPA for a physical iPhone
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  simulator:
+  build:
     runs-on: macos-15
     timeout-minutes: 12
     steps:
@@ -15,5 +20,20 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: ios
-      - name: Build native iOS application without signing
-        run: bash ios/build.sh
+      - name: Build native iOS app
+        env:
+          BUILD_IPHONE: ${{ inputs.iphone }}
+        run: |
+          if [[ "$BUILD_IPHONE" == true ]]; then
+            bash ios/build.sh "$RUNNER_TEMP/AxiomINT-unsigned.ipa"
+          else
+            bash ios/build.sh
+          fi
+      - name: Keep unsigned iPhone package in this private repository
+        if: inputs.iphone
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AxiomINT-iPhone-unsigned
+          path: ${{ runner.temp }}/AxiomINT-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7

@@ -15,6 +15,8 @@ Contabo no dispone de Xcode ni del SDK iOS. Compilación, firma y comprobación 
 
 ## Compilar sin un Mac propio
 
-El workflow manual de [compilación iOS](../.github/workflows/ios-build.yml) usa un runner macOS y solo descarga el árbol `ios/` al espacio de trabajo del job. Ejecuta el mismo [script de compilación](build.sh), sin firma y sin acceso a Contabo ni a una cuenta de Alpaca. No sube artefactos. Es una comprobación de build para simulador, **no una instalación en iPhone**.
+El workflow manual de [compilación iOS](../.github/workflows/ios-build.yml) usa un runner macOS y solo descarga el árbol `ios/` al espacio de trabajo del job. Ejecuta el mismo [script de compilación](build.sh), sin firma y sin acceso a Contabo ni a una cuenta de Alpaca. El modo predeterminado compila para simulador sin subir artefactos. Con la casilla **Build an unsigned IPA for a physical iPhone**, compila para dispositivo y guarda el IPA sin firma, como artefacto del repositorio privado. No subas credenciales ni material de firma al workflow. **El IPA sin firma no se instala directamente en iPhone.**
 
 No se configuró ningún remoto. Para ejecutarlo sin transferir el repositorio completo, usa un repositorio privado que contenga solamente `ios/` y ese workflow, en su rama predeterminada. No incluyas bases, credenciales, hostnames privados ni el historial del backend. Verifica la cuota incluida antes de lanzar el job. La firma para instalar en el iPhone se hace aparte.
+
+Si no tienes Mac propio, puedes firmar el IPA localmente desde Windows mediante [AltStore Classic](https://faq.altstore.io/altstore-classic/how-to-install-altstore-windows). Es una herramienta de terceros que pide autenticación con tu cuenta Apple en tu PC; no ingreses esa cuenta en GitHub. La firma personal gratuita caduca y necesita renovación periódica. No desactives protecciones del sistema para instalarla.
