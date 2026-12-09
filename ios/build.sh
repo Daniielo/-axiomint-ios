@@ -32,7 +32,7 @@ xcodebuild -project "$root/AxiomINT.xcodeproj" -scheme AxiomINT \
 app="$build/Build/Products/$configuration-$sdk/AxiomINT.app"
 test -s "$app/AxiomINT"
 if [[ $sdk == iphoneos ]]; then
-  xcrun lipo -verify_arch arm64 "$app/AxiomINT"
+  xcrun lipo "$app/AxiomINT" -verify_arch arm64
   /usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$app/Info.plist" | grep -Fx iPhoneOS
   mkdir "$build/Payload"
   mv "$app" "$build/Payload/"
