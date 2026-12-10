@@ -417,6 +417,7 @@ private struct Home: View {
     }
 
     @State private var screen: Screen = .home
+    @State private var selectedEquityDate: Date?
     @Environment(\.scenePhase) private var scenePhase
 
     private let ink = Color(red: 0.035, green: 0.063, blue: 0.092)
@@ -468,6 +469,8 @@ private struct Home: View {
                 ink.ignoresSafeArea().overlay { Text("AxiomINT").font(.headline) }
             }
         }
+        .onChange(of: workspace.mode) { _, _ in selectedEquityDate = nil }
+        .onChange(of: screen) { _, _ in selectedEquityDate = nil }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await workspace.refresh() } }
         }
@@ -477,13 +480,14 @@ private struct Home: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
-                content()
-                if workspace.working {
-                    ProgressView("Consultando AxiomINT").tint(mint)
-                }
                 if let message = workspace.message {
-                    Label(message, systemImage: "exclamationmark.circle").font(.callout)
+                    Label(message, systemImage: "exclamationmark.circle")
+                        .font(.callout)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(panel, in: RoundedRectangle(cornerRadius: 12))
                 }
+                content()
             }
             .padding(20)
             .frame(maxWidth: 600)
@@ -546,10 +550,16 @@ private struct Home: View {
                 Button {
                     Task { await workspace.refresh() }
                 } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .frame(width: 44, height: 44)
+                    Group {
+                        if workspace.working {
+                            ProgressView().tint(mint)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                    .frame(width: 44, height: 44)
                 }
-                .accessibilityLabel("Actualizar")
+                .accessibilityLabel(workspace.working ? "Actualizando AxiomINT" : "Actualizar")
                 .disabled(workspace.working)
                 Menu {
                     Button("Cerrar sesión", systemImage: "rectangle.portrait.and.arrow.right") {
@@ -589,9 +599,13 @@ private struct Home: View {
                 password = ""
                 Task { await workspace.signIn(host: host, password: entered) }
             } label: {
-                Text("Entrar")
-                    .fontWeight(.semibold)
-                    .frame(maxWidth: .infinity, minHeight: 30)
+                Label {
+                    Text(workspace.working ? "Iniciando sesión…" : "Entrar")
+                        .fontWeight(.semibold)
+                } icon: {
+                    if workspace.working { ProgressView().tint(ink) }
+                }
+                .frame(maxWidth: .infinity, minHeight: 30)
             }
             .buttonStyle(.borderedProminent)
             .tint(mint)
@@ -700,6 +714,10 @@ private struct Home: View {
             return (date, value)
         }.sorted { $0.date < $1.date }
 
+        let selected = selectedEquityDate.flatMap { target in
+            history.min { abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target)) }
+        }
+
         return VStack(alignment: .leading, spacing: 10) {
             Label(statusLabel(finance.status),
                   systemImage: finance.status == "connected" ? "checkmark.circle.fill" : "clock")
@@ -721,10 +739,24 @@ private struct Home: View {
                         )
                         .foregroundStyle(mint)
                     }
+                    if let selected {
+                        RuleMark(x: .value("Corte seleccionado", selected.date))
+                            .foregroundStyle(mint.opacity(0.45))
+                        PointMark(x: .value("Fecha", selected.date), y: .value("Patrimonio", selected.value))
+                            .foregroundStyle(mint)
+                    }
                 }
                 .chartYScale(domain: .automatic(includesZero: false))
+                .chartXSelection(value: $selectedEquityDate)
                 .frame(height: 112)
                 .accessibilityLabel("Historial de patrimonio observado")
+                if let selected {
+                    LabeledContent(
+                        selected.date.formatted(date: .abbreviated, time: .shortened),
+                        value: selected.value.formatted(.currency(code: "USD"))
+                    )
+                    .font(.caption).monospacedDigit()
+                }
                 Text("Patrimonio observado · incluye movimientos de efectivo")
                     .font(.caption).foregroundStyle(.secondary)
             }

@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   build:
+    if: github.event.repository.private
     runs-on: macos-15
     timeout-minutes: 12
     steps:
@@ -37,3 +38,49 @@ jobs:
           path: ${{ runner.temp }}/AxiomINT-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
+
+  deliver:
+    if: inputs.iphone && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: write
+    concurrency:
+      group: ios-private-delivery
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ios-delivery
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: AxiomINT-iPhone-unsigned
+          path: ${{ runner.temp }}/axiom-delivery
+      - name: Queue the verified IPA for the private AltStore source
+        run: |
+          cp "$RUNNER_TEMP/axiom-delivery/AxiomINT-unsigned.ipa" AxiomINT-unsigned.ipa
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+
+          receipt = Path("delivery.json")
+          run = int(os.environ["GITHUB_RUN_NUMBER"])
+          attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+          if receipt.exists():
+              previous = json.loads(receipt.read_text())
+              if (run, attempt) <= (previous["run"], previous["attempt"]):
+                  raise SystemExit("Refusing to replace a newer queued build.")
+          ipa = Path("AxiomINT-unsigned.ipa").read_bytes()
+          data = {
+              "source_commit": os.environ["GITHUB_SHA"],
+              "run": run,
+              "attempt": attempt,
+              "sha256": hashlib.sha256(ipa).hexdigest(),
+          }
+          receipt.write_text(json.dumps(data, sort_keys=True) + "\n")
+          PY
+          git add -- AxiomINT-unsigned.ipa delivery.json
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Queue iPhone build ${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          git push origin HEAD:refs/heads/ios-delivery
