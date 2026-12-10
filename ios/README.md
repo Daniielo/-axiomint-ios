@@ -6,6 +6,8 @@ La contraseña solo se envía al servidor HTTPS introducido y la sesión queda e
 
 **Explorar AxiomINT** reúne Assistant, Radar, seguimiento, Learning, Strategy Lab, Shadow, Replay, diarios, avisos, preparación, recursos y Centro de Desarrollo. La pestaña Aprobaciones muestra la prueba Live y permite aprobar o revocar individualmente con los controles existentes de Mobile. No envía órdenes al bróker desde el teléfono, no implementa ventas y no incluye notificaciones push nativas. Assistant usa el historial Owner del mismo canal Mobile, incluido el borrado confirmado de ese historial.
 
+Assistant ofrece preguntas iniciales editables, indica cuándo espera una respuesta y conserva la conversación si falla una recarga. Un reintento de la misma pregunta conserva la clave de idempotencia cuando no se confirmó el envío. Aprobaciones muestra la última observación, la P/G bruta y los motivos de revisión que reporta el servidor. El seguimiento no vende: no hay autorización anticipada ni un objetivo de ganancias activo.
+
 ## Prueba en un iPhone propio
 
 1. En un Mac con Xcode, abre [AxiomINT.xcodeproj](AxiomINT.xcodeproj). En Signing & Capabilities elige tu equipo de firma personal. Si el identificador de la app ya se utiliza en otro equipo, cámbialo.

@@ -127,9 +127,13 @@ private struct WorkspaceSection: Decodable {
 
 private struct LiveTrialStatus: Decodable {
     struct Observation: Decodable {
+        let at: String?
+        let reconciledQtyPricePosition: Bool?
         let filledQty: String?
         let averagePrice: String?
         let grossUnrealizedUsd: String?
+        let grossRealizedUsd: String?
+        let grossReturnPct: String?
         let exitReview: String?
     }
 
@@ -885,6 +889,7 @@ private struct SectionPage: View {
     @State private var data: WorkspaceSection?
     @State private var draft = ""
     @State private var pending: (question: String, id: String)?
+    @State private var sending = false
     @State private var busy = false
     @State private var error: String?
     @State private var confirmingDelete = false
@@ -896,7 +901,23 @@ private struct SectionPage: View {
                     if section == .history { conversation(data.rows) }
                     else { EvidenceRows(data: data) }
                 }
-                if busy { ProgressView() }
+                if sending, let pending {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(pending.question).foregroundStyle(.secondary)
+                        ProgressView("Esperando al Assistant…")
+                    }
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                } else if busy {
+                    ProgressView(section == .history ? "Cargando conversación…" : "Cargando…")
+                }
+                if let error {
+                    Label(error, systemImage: "exclamationmark.circle")
+                    Button(section == .history ? "Actualizar historial" : "Actualizar") {
+                        Task { await refresh() }
+                    }
+                    .disabled(busy)
+                }
                 if section == .history {
                     Color.clear.frame(height: 1)
                         .listRowSeparator(.hidden)
@@ -904,13 +925,14 @@ private struct SectionPage: View {
                         .accessibilityHidden(true)
                         .id("latest-message")
                 }
-                if let error {
-                    Text(error).foregroundStyle(.secondary)
-                    Button("Actualizar") { Task { await refresh() } }.disabled(busy)
-                }
             }
             .onChange(of: data?.rows.first.map { [$0.title, $0.at ?? ""] }, initial: true) { _, _ in
                 if section == .history { scroll.scrollTo("latest-message", anchor: .bottom) }
+            }
+            .onChange(of: sending) { _, active in
+                if active {
+                    withAnimation { scroll.scrollTo("latest-message", anchor: .bottom) }
+                }
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -946,7 +968,7 @@ private struct SectionPage: View {
 
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 10) {
-            TextField("Escribe tu pregunta", text: $draft, axis: .vertical)
+            TextField("Pregúntame sobre tu cartera o el mercado", text: $draft, axis: .vertical)
                 .lineLimit(1...4)
                 .padding(12)
                 .background(Color.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 16))
@@ -954,24 +976,59 @@ private struct SectionPage: View {
             Button {
                 send()
             } label: {
-                Image(systemName: "arrow.up.circle.fill")
+                Image(systemName: pending?.question == trimmedDraft ? "arrow.clockwise.circle.fill" : "arrow.up.circle.fill")
                     .font(.system(size: 30))
                     .frame(width: 44, height: 44)
             }
-            .accessibilityLabel("Enviar pregunta")
-            .disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                      || draft.utf16.count > 600)
+            .accessibilityLabel(pending?.question == trimmedDraft ? "Reintentar pregunta" : "Enviar pregunta")
+            .disabled(busy || trimmedDraft.isEmpty || trimmedDraft.utf16.count > 600)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(.regularMaterial)
     }
 
+    private var trimmedDraft: String {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var chatStarters: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label("¿Qué quieres revisar hoy?", systemImage: "bubble.left.and.text.bubble.right")
+                .font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
+            Text("Puedes empezar con una pregunta y seguir con otra en la misma conversación.")
+                .foregroundStyle(.secondary)
+            ForEach([
+                "¿Cómo va mi cartera Live?",
+                "¿Qué vigila el radar del mercado?",
+                "¿Qué riesgos debería revisar hoy?"
+            ], id: \.self) { question in
+                Button {
+                    draft = question
+                } label: {
+                    HStack {
+                        Text(question)
+                        Spacer()
+                        Image(systemName: "pencil").accessibilityHidden(true)
+                    }
+                    .padding(12)
+                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+                .accessibilityHint("Coloca la pregunta en el cuadro de texto sin enviarla")
+            }
+        }
+        .padding(.vertical, 12)
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+    }
+
     private func conversation(_ rows: [WorkspaceSection.Row]) -> some View {
         Group {
             if rows.isEmpty {
-                ContentUnavailableView("Sin mensajes", systemImage: "bubble.left.and.text.bubble.right",
-                                       description: Text("Escribe una pregunta para empezar."))
+                chatStarters
             }
             ForEach(Array(rows.reversed().enumerated()), id: \.offset) { item in
                 VStack(alignment: .leading, spacing: 12) {
@@ -981,8 +1038,19 @@ private struct SectionPage: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                     if let reply = item.element.detail {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Assistant").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            Text(reply).textSelection(.enabled)
+                            HStack {
+                                Label("Assistant", systemImage: "sparkle")
+                                    .font(.caption.weight(.semibold))
+                                Spacer()
+                                if let at = item.element.at, let timestamp = parseDate(at) {
+                                    Text(timestamp, style: .time)
+                                        .font(.caption.monospacedDigit())
+                                }
+                            }
+                            .foregroundStyle(.secondary)
+                            Text(reply)
+                                .lineSpacing(4)
+                                .textSelection(.enabled)
                         }
                         .padding(12)
                         .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 16))
@@ -998,15 +1066,31 @@ private struct SectionPage: View {
     private func send() {
         Task {
             await run {
-                let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                let question = trimmedDraft
+                guard !question.isEmpty, question.utf16.count <= 600 else { return }
                 if pending?.question != question {
                     pending = (question, UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
                 }
-                guard let turn = pending, !question.isEmpty else { return }
-                try await workspace.ask(turn.question, turnID: turn.id)
+                guard let turn = pending else { return }
+                sending = true
+                defer { sending = false }
+                do {
+                    try await workspace.ask(turn.question, turnID: turn.id)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    self.error = "No se confirmó el envío. Puedes reintentar la misma pregunta sin duplicarla."
+                    return
+                }
                 pending = nil
                 draft = ""
-                data = try await workspace.section(section)
+                do {
+                    data = try await workspace.section(section)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    self.error = "La pregunta se guardó, pero no pude cargar la respuesta. Actualiza el historial."
+                }
             }
         }
     }
@@ -1025,7 +1109,7 @@ private struct SectionPage: View {
         } catch is CancellationError {
             return
         } catch let failure {
-            data = nil
+            if section != .history { data = nil }
             error = (failure as? AccessError)?.localizedDescription ?? "No se pudo cargar esta sección."
         }
     }
@@ -1163,11 +1247,20 @@ private struct TrialStatusPage: View {
                     Section("Detalles de la orden") {
                         proposalRows(proposal, armed: status.armed)
                     }
+                    if let observation = proposal.observation {
+                        Section("Seguimiento de la operación") {
+                            observationRows(observation)
+                        }
+                    }
                 } else {
                     ContentUnavailableView("Sin propuesta", systemImage: "checkmark.shield",
                                            description: Text("Las propuestas vigentes aparecerán aquí."))
                 }
                 LabeledContent("Ejecutor", value: status.armed ? "Armado" : "Desarmado")
+                Section("Automatización Live") {
+                    LabeledContent("Compras", value: "Aprobación individual")
+                    LabeledContent("Ventas automáticas", value: "No habilitadas")
+                }
             } else if !failed {
                 ProgressView()
             }
@@ -1226,18 +1319,6 @@ private struct TrialStatusPage: View {
         LabeledContent("Vence", value: dateLabel(proposal.expires))
         LabeledContent("Cotización · Alpaca IEX", value: dateLabel(proposal.quoteAt))
         LabeledContent("Comprobación de fondos", value: dateLabel(proposal.fundsAsOf))
-        if let observation = proposal.observation {
-            if let qty = observation.filledQty {
-                LabeledContent("Cantidad ejecutada", value: qty)
-            }
-            if let price = observation.averagePrice {
-                LabeledContent("Precio medio", value: "USD \(price)")
-            }
-            if let gross = observation.grossUnrealizedUsd {
-                LabeledContent("P/G bruta no realizada", value: "USD \(gross)")
-            }
-            if observation.exitReview != nil { Text("La posición requiere revisión.") }
-        }
         if armed && proposal.state == "pending" {
             Button("Revisar compra real") { confirm(proposal, .approve) }
                 .disabled(loading || reviewing || failed)
@@ -1245,6 +1326,42 @@ private struct TrialStatusPage: View {
         if ["pending", "approved", "reserved"].contains(proposal.state) {
             Button("Revocar antes del envío", role: .destructive) { confirm(proposal, .revoke) }
                 .disabled(loading || reviewing || failed)
+        }
+    }
+
+    @ViewBuilder
+    private func observationRows(_ observation: LiveTrialStatus.Observation) -> some View {
+        if let at = observation.at {
+            LabeledContent("Última observación", value: dateLabel(at))
+        }
+        if let qty = observation.filledQty {
+            LabeledContent("Cantidad ejecutada", value: qty)
+        }
+        if let price = observation.averagePrice {
+            LabeledContent("Precio medio", value: "USD \(price)")
+        }
+        if observation.reconciledQtyPricePosition == true {
+            Label("Posición conciliada con el bróker", systemImage: "checkmark.circle")
+        }
+        if let gross = observation.grossUnrealizedUsd {
+            let percentage = observation.grossReturnPct.map { " (\($0) %)" } ?? ""
+            LabeledContent("P/G bruta no realizada", value: "USD \(gross)\(percentage)")
+        }
+        if let realized = observation.grossRealizedUsd {
+            LabeledContent("P/G bruta realizada", value: "USD \(realized)")
+        }
+        if let reason = observation.exitReview {
+            Label(exitReason(reason), systemImage: "exclamationmark.triangle")
+                .foregroundStyle(Color.orange)
+        }
+    }
+
+    private func exitReason(_ code: String) -> String {
+        switch code {
+        case "reconciliation": "Revisión: la posición y el diario no coinciden."
+        case "loss_threshold": "Revisión: se alcanzó el umbral de pérdida."
+        case "time_horizon": "Revisión: se alcanzó el horizonte de seguimiento."
+        default: "La posición requiere revisión."
         }
     }
 
