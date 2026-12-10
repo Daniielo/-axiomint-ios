@@ -8,6 +8,8 @@ La contraseña solo se envía al servidor HTTPS introducido y la sesión queda e
 
 Assistant ofrece preguntas iniciales editables, indica cuándo espera una respuesta y conserva la conversación si falla una recarga. Un reintento de la misma pregunta conserva la clave de idempotencia cuando no se confirmó el envío. Aprobaciones muestra la última observación, la P/G bruta y los motivos de revisión que reporta el servidor. El seguimiento no vende: no hay autorización anticipada ni un objetivo de ganancias activo.
 
+**Sugerir símbolo** prepara una pregunta editable para investigar un activo; no envía el mensaje ni crea una propuesta de compra. La compra experimental sigue en Aprobaciones. Las ventas Live todavía no tienen un flujo de órdenes en este cliente. Para avisos con el teléfono bloqueado, el candidato separado de [Web Push de Mobile](../AXIOM_MOBILE_PUSH.md) usa la web instalada desde Safari, no el IPA de AltStore.
+
 ## Prueba en un iPhone propio
 
 1. En un Mac con Xcode, abre [AxiomINT.xcodeproj](AxiomINT.xcodeproj). En Signing & Capabilities elige tu equipo de firma personal. Si el identificador de la app ya se utiliza en otro equipo, cámbialo.

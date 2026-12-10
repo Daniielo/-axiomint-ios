@@ -893,6 +893,9 @@ private struct SectionPage: View {
     @State private var busy = false
     @State private var error: String?
     @State private var confirmingDelete = false
+    @State private var suggestingSymbol = false
+    @State private var symbolDraft = ""
+    @State private var researchingExit = false
 
     var body: some View {
         ScrollViewReader { scroll in
@@ -944,12 +947,49 @@ private struct SectionPage: View {
         .refreshable { await refresh() }
         .toolbar {
             if section == .history {
+                Button {
+                    symbolDraft = ""
+                    researchingExit = false
+                    suggestingSymbol = true
+                } label: {
+                    Label("Sugerir símbolo", systemImage: "plus.bubble")
+                }
+                .disabled(busy)
                 Button(role: .destructive) {
                     confirmingDelete = true
                 } label: {
                     Label("Borrar historial", systemImage: "trash")
                 }
                 .disabled(busy || data?.rows.isEmpty != false)
+            }
+        }
+        .sheet(isPresented: $suggestingSymbol) {
+            NavigationStack {
+                Form {
+                    Section("Símbolo") {
+                        TextField("Ej. SPY", text: $symbolDraft)
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                            .onSubmit(addSymbolToDraft)
+                        Picker("Qué quieres revisar", selection: $researchingExit) {
+                            Text("Posible compra").tag(false)
+                            Text("Posible salida").tag(true)
+                        }
+                    }
+                    Text("El Assistant analizará la idea cuando envíes la pregunta. No se crea ninguna orden.")
+                        .foregroundStyle(.secondary)
+                }
+                .navigationTitle("Sugerir un activo")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancelar") { suggestingSymbol = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Usar en el chat", action: addSymbolToDraft)
+                            .disabled(!symbolIsValid)
+                    }
+                }
             }
         }
         .confirmationDialog("¿Borrar la conversación de Mobile?", isPresented: $confirmingDelete) {
@@ -990,6 +1030,21 @@ private struct SectionPage: View {
 
     private var trimmedDraft: String {
         draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var suggestedSymbol: String {
+        symbolDraft.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    }
+
+    private var symbolIsValid: Bool {
+        suggestedSymbol.range(of: "^[A-Z]{1,5}$", options: .regularExpression) != nil
+    }
+
+    private func addSymbolToDraft() {
+        guard symbolIsValid else { return }
+        let intent = researchingExit ? "una posible salida de" : "una posible compra de"
+        draft = "Quiero investigar \(intent) \(suggestedSymbol). ¿Qué muestran el precio reciente y las noticias, con fecha y fuente? ¿Qué riesgos o datos faltantes debería revisar antes de decidir?"
+        suggestingSymbol = false
     }
 
     private var chatStarters: some View {
