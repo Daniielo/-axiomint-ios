@@ -113,15 +113,38 @@ private struct WorkspaceSection: Decodable {
 }
 
 private struct LiveTrialStatus: Decodable {
+    struct Observation: Decodable {
+        let filledQty: String?
+        let averagePrice: String?
+        let grossUnrealizedUsd: String?
+        let exitReview: String?
+    }
+
     struct Proposal: Decodable {
+        let id: String
+        let fingerprint: String
         let symbol: String
         let state: String
+        let qty: String
+        let limit: String
+        let feeCents: Int
         let totalCents: Int
         let expires: String
+        let quoteAt: String
+        let fundsAsOf: String
+        let observation: Observation?
     }
 
     let armed: Bool
     let proposal: Proposal?
+}
+
+private enum LiveDecision: String {
+    case approve, revoke
+}
+
+private struct LiveReviewReceipt: Decodable {
+    let recorded: Bool
 }
 
 private struct Owner: Decodable {
@@ -277,6 +300,19 @@ private final class Workspace: ObservableObject {
         try await privateCall { try await $0.read("live-trial", as: LiveTrialStatus.self) }
     }
 
+    func review(_ proposal: LiveTrialStatus.Proposal, decision: LiveDecision) async throws {
+        try await privateCall { client in
+            let response = try await client.request("live-trial/review", method: "POST", body: [
+                "id": proposal.id,
+                "fingerprint": proposal.fingerprint,
+                "decision": decision.rawValue
+            ])
+            guard try client.decode(LiveReviewReceipt.self, from: response).recorded else {
+                throw AccessError.unavailable
+            }
+        }
+    }
+
     func ask(_ question: String, turnID: String) async throws {
         try await privateCall {
             _ = try await $0.request("chat", method: "POST", body: ["question": question],
@@ -364,7 +400,7 @@ private struct Home: View {
     @AppStorage("privateHost") private var host = ""
     @State private var password = ""
     private enum Screen: Hashable {
-        case home, portfolio, assistant, explore
+        case home, portfolio, assistant, approvals, explore
     }
 
     @State private var screen: Screen = .home
@@ -392,6 +428,12 @@ private struct Home: View {
                     }
                     .tabItem { Label("Assistant", systemImage: "bubble.left.and.text.bubble.right") }
                     .tag(Screen.assistant)
+
+                    NavigationStack {
+                        TrialStatusPage(workspace: workspace)
+                    }
+                    .tabItem { Label("Aprobaciones", systemImage: "checkmark.shield") }
+                    .tag(Screen.approvals)
 
                     ResearchHub(workspace: workspace)
                         .tabItem { Label("Explorar", systemImage: "square.grid.2x2") }
@@ -759,11 +801,6 @@ private struct ResearchHub: View {
                     link(.liveJournal, icon: "book.closed")
                     link(.paperJournal, icon: "book.closed")
                     link(.approvals, icon: "checklist")
-                    NavigationLink {
-                        TrialStatusPage(workspace: workspace)
-                    } label: {
-                        Label("Prueba Live · Solo lectura", systemImage: "shield.lefthalf.filled")
-                    }
                     link(.readiness, icon: "shield")
                     link(.notifications, icon: "bell")
                 }
@@ -1030,37 +1067,168 @@ private struct ReplayPage: View {
 
 @MainActor
 private struct TrialStatusPage: View {
+    private struct Review {
+        let proposal: LiveTrialStatus.Proposal
+        let decision: LiveDecision
+
+        var title: String {
+            decision == .approve ? "¿Autorizar una compra real?" : "¿Revocar antes del envío?"
+        }
+    }
+
     @ObservedObject var workspace: Workspace
+    @Environment(\.scenePhase) private var phase
     @State private var status: LiveTrialStatus?
+    @State private var pending: Review?
+    @State private var confirming = false
+    @State private var loading = false
+    @State private var reviewing = false
     @State private var failed = false
+    @State private var reviewMessage: String?
 
     var body: some View {
         List {
+            Section("Alpaca Live · Cuenta real") {
+                Text("Una compra técnica. No autoriza ventas ni compras futuras.")
+            }
             if let status {
-                Section("Alpaca Live · Solo lectura") {
+                Section("Propuesta") {
                     LabeledContent("Ejecutor", value: status.armed ? "Armado" : "Desarmado")
                     if let proposal = status.proposal {
-                        LabeledContent("Símbolo", value: proposal.symbol)
-                        LabeledContent("Estado registrado", value: proposal.state)
-                        LabeledContent("Máximo con cargos", value: (Decimal(proposal.totalCents) / 100)
-                            .formatted(.currency(code: "USD")))
-                        LabeledContent("Vence", value: proposal.expires)
+                        proposalRows(proposal, armed: status.armed)
                     } else {
                         Text("No hay una propuesta disponible.")
                     }
                 }
-            } else if failed {
-                Text("No se pudo consultar la prueba Live.")
-            } else {
+            } else if !failed {
                 ProgressView()
             }
+            if failed { Text("No se pudo verificar el estado actual.") }
+            if let reviewMessage { Text(reviewMessage) }
+            Button("Actualizar estado") { Task { await load() } }
+                .disabled(loading || reviewing)
         }
-        .navigationTitle("Prueba Live")
-        .task { await load() }
+        .navigationTitle("Aprobaciones")
+        .task(id: phase) {
+            guard phase == .active else { return }
+            await load()
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(10)) }
+                catch { break }
+                await load()
+            }
+        }
         .refreshable { await load() }
+        .confirmationDialog(pending?.title ?? "", isPresented: $confirming, titleVisibility: .visible,
+                            presenting: pending) { review in
+            Button(review.decision == .approve ? "Autorizar compra real" : "Revocar", role: .destructive) {
+                Task { await submit(review) }
+            }
+        } message: { review in
+            let order = review.proposal
+            if review.decision == .approve {
+                Text("\(order.symbol) · \(order.qty) acciones · límite USD \(order.limit) por acción. Total máximo \(money(order.totalCents)), cargos incluidos. El desembolso completo está en riesgo.")
+            } else {
+                Text("Esto no cancela una orden que ya empezó a enviarse al bróker.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func proposalRows(_ proposal: LiveTrialStatus.Proposal, armed: Bool) -> some View {
+        LabeledContent("Símbolo", value: proposal.symbol)
+        LabeledContent("Estado", value: label(proposal.state))
+        LabeledContent("Cantidad", value: proposal.qty)
+        LabeledContent("Límite por acción", value: "USD \(proposal.limit)")
+        LabeledContent("Cargos reservados", value: money(proposal.feeCents))
+        LabeledContent("Máximo con cargos", value: money(proposal.totalCents))
+        LabeledContent("Vence", value: proposal.expires)
+        LabeledContent("Cotización · Alpaca IEX", value: proposal.quoteAt)
+        LabeledContent("Comprobación de fondos", value: proposal.fundsAsOf)
+        if let observation = proposal.observation {
+            if let qty = observation.filledQty {
+                LabeledContent("Cantidad ejecutada", value: qty)
+            }
+            if let price = observation.averagePrice {
+                LabeledContent("Precio medio", value: "USD \(price)")
+            }
+            if let gross = observation.grossUnrealizedUsd {
+                LabeledContent("P/G bruta no realizada", value: "USD \(gross)")
+            }
+            if observation.exitReview != nil { Text("La posición requiere revisión.") }
+        }
+        if armed && proposal.state == "pending" {
+            Button("Revisar compra real") { confirm(proposal, .approve) }
+                .disabled(loading || reviewing || failed)
+        }
+        if ["pending", "approved", "reserved"].contains(proposal.state) {
+            Button("Revocar antes del envío", role: .destructive) { confirm(proposal, .revoke) }
+                .disabled(loading || reviewing || failed)
+        }
+    }
+
+    private func money(_ cents: Int) -> String {
+        (Decimal(cents) / 100).formatted(.currency(code: "USD"))
+    }
+
+    private func label(_ state: String) -> String {
+        switch state {
+        case "pending": "Pendiente de aprobación"
+        case "approved": "Autorizada · no enviada"
+        case "reserved": "Reservada · no enviada"
+        case "sending": "Envío en curso"
+        case "uncertain": "Envío incierto · no repetir"
+        case "submitted": "Aceptada por Alpaca"
+        case "partially_filled": "Ejecutada parcialmente"
+        case "filled": "Ejecutada"
+        case "closed": "Posición cerrada"
+        case "expired": "Vencida"
+        case "canceled": "Cancelada"
+        case "revoked": "Revocada"
+        case "rejected": "Rechazada"
+        case "blocked": "Bloqueada"
+        default: "Estado no reconocido"
+        }
+    }
+
+    private func confirm(_ proposal: LiveTrialStatus.Proposal, _ decision: LiveDecision) {
+        pending = Review(proposal: proposal, decision: decision)
+        confirming = true
+    }
+
+    private func submit(_ review: Review) async {
+        guard !reviewing, !loading, !failed, phase == .active,
+              let current = status?.proposal,
+              current.id == review.proposal.id,
+              current.fingerprint == review.proposal.fingerprint,
+              current.state == review.proposal.state else {
+            reviewMessage = "La propuesta cambió. Revisa el estado actualizado."
+            return
+        }
+        if review.decision == .approve, status?.armed != true || current.state != "pending" {
+            return
+        }
+        reviewing = true
+        defer { reviewing = false }
+        do {
+            try await workspace.review(review.proposal, decision: review.decision)
+            reviewMessage = review.decision == .approve
+                ? "Aprobación registrada. No confirma que Alpaca haya ejecutado la compra."
+                : "Revocación registrada."
+        } catch {
+            reviewMessage = "No se confirmó la decisión. Comprueba el estado antes de volver a actuar."
+        }
+        await fetchStatus()
     }
 
     private func load() async {
+        guard !loading, !reviewing else { return }
+        await fetchStatus()
+    }
+
+    private func fetchStatus() async {
+        loading = true
+        defer { loading = false }
         do {
             status = try await workspace.liveTrialStatus()
             failed = false
