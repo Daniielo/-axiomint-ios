@@ -363,7 +363,11 @@ private struct Home: View {
     @StateObject private var workspace = Workspace()
     @AppStorage("privateHost") private var host = ""
     @State private var password = ""
-    @State private var showWorkspace = false
+    private enum Screen: Hashable {
+        case home, portfolio, assistant, explore
+    }
+
+    @State private var screen: Screen = .home
     @Environment(\.scenePhase) private var scenePhase
 
     private let ink = Color(red: 0.035, green: 0.063, blue: 0.092)
@@ -372,29 +376,58 @@ private struct Home: View {
     @ScaledMetric(relativeTo: .largeTitle) private var balanceSize = 44
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                header
-                if workspace.signedIn {
-                    summary
-                    Button {
-                        showWorkspace = true
-                    } label: {
-                        Label("Explorar AxiomINT", systemImage: "square.grid.2x2")
-                            .frame(maxWidth: .infinity, minHeight: 30)
+        Group {
+            if workspace.signedIn {
+                TabView(selection: $screen) {
+                    canvas { homeDashboard }
+                        .tabItem { Label("Inicio", systemImage: "house") }
+                        .tag(Screen.home)
+
+                    canvas { portfolio }
+                        .tabItem { Label("Cartera", systemImage: "chart.pie") }
+                        .tag(Screen.portfolio)
+
+                    NavigationStack {
+                        SectionPage(workspace: workspace, section: .history)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(mint)
-                    .foregroundStyle(ink)
-                } else {
-                    signInCard
+                    .tabItem { Label("Assistant", systemImage: "bubble.left.and.text.bubble.right") }
+                    .tag(Screen.assistant)
+
+                    ResearchHub(workspace: workspace)
+                        .tabItem { Label("Explorar", systemImage: "square.grid.2x2") }
+                        .tag(Screen.explore)
                 }
+                .tint(mint)
+            } else {
+                canvas { signInCard }
+            }
+        }
+        .background(ink.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .privacySensitive()
+        .onChange(of: workspace.signedIn) { _, signedIn in
+            if !signedIn { screen = .home }
+        }
+        .overlay {
+            if scenePhase != .active {
+                ink.ignoresSafeArea().overlay { Text("AxiomINT").font(.headline) }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await workspace.refresh() } }
+        }
+    }
+
+    private func canvas<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                header
+                content()
                 if workspace.working {
                     ProgressView("Consultando AxiomINT").tint(mint)
                 }
                 if let message = workspace.message {
-                    Label(message, systemImage: "exclamationmark.circle")
-                        .font(.callout)
+                    Label(message, systemImage: "exclamationmark.circle").font(.callout)
                 }
             }
             .padding(20)
@@ -404,21 +437,24 @@ private struct Home: View {
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await workspace.refresh() }
         .background(ink.ignoresSafeArea())
-        .preferredColorScheme(.dark)
-        .privacySensitive()
-        .sheet(isPresented: $showWorkspace) {
-            ResearchHub(workspace: workspace)
-        }
-        .onChange(of: workspace.signedIn) { _, signedIn in
-            if !signedIn { showWorkspace = false }
-        }
-        .overlay {
-            if scenePhase != .active {
-                ink.ignoresSafeArea().overlay { Text("AxiomINT").font(.headline) }
+    }
+
+    private var homeDashboard: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Resumen").font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            if let finance = workspace.finance {
+                Text("Alpaca \(workspace.mode.title)").font(.subheadline).foregroundStyle(.secondary)
+                portfolioCard(finance)
+                Button {
+                    screen = .portfolio
+                } label: {
+                    Label("Ver cartera y movimientos", systemImage: "arrow.up.right")
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                }
+                .buttonStyle(.bordered)
+                .tint(mint)
             }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await workspace.refresh() } }
+            operations
         }
     }
 
@@ -493,8 +529,9 @@ private struct Home: View {
         .background(panel, in: RoundedRectangle(cornerRadius: 24))
     }
 
-    private var summary: some View {
+    private var portfolio: some View {
         VStack(alignment: .leading, spacing: 16) {
+            Text("Cartera").font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
             Picker("Cuenta", selection: Binding(
                 get: { workspace.mode },
                 set: { mode in Task { await workspace.select(mode) } }
@@ -521,31 +558,35 @@ private struct Home: View {
                     movementList(movements, at: finance.movementsAt)
                 }
             }
-            if let overview = workspace.overview {
-                VStack(alignment: .leading, spacing: 10) {
-                    Label("Operación", systemImage: "clock").font(.headline)
-                        .accessibilityAddTraits(.isHeader)
-                    LabeledContent("Estado", value: overview.decision)
-                    LabeledContent("Próxima apertura", value: dateLabel(overview.market.nextOpen))
-                    LabeledContent("Datos al", value: dateLabel(overview.asOf))
+        }
+    }
+
+    @ViewBuilder
+    private var operations: some View {
+        if let overview = workspace.overview {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Operación", systemImage: "clock").font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                LabeledContent("Estado", value: overview.decision)
+                LabeledContent("Próxima apertura", value: dateLabel(overview.market.nextOpen))
+                LabeledContent("Datos al", value: dateLabel(overview.asOf))
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(panel, in: RoundedRectangle(cornerRadius: 18))
+            if let news = overview.news, !news.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Noticias recientes").font(.headline).accessibilityAddTraits(.isHeader)
+                    ForEach(Array(news.enumerated()), id: \.offset) { item in
+                        if item.offset > 0 { Divider() }
+                        Text(item.element.title)
+                        Text("\(item.element.source) · \(dateLabel(item.element.when))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(panel, in: RoundedRectangle(cornerRadius: 18))
-                if let news = overview.news, !news.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Noticias recientes").font(.headline).accessibilityAddTraits(.isHeader)
-                        ForEach(Array(news.enumerated()), id: \.offset) { item in
-                            if item.offset > 0 { Divider() }
-                            Text(item.element.title)
-                            Text("\(item.element.source) · \(dateLabel(item.element.when))")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(panel, in: RoundedRectangle(cornerRadius: 18))
-                }
             }
         }
     }
@@ -697,15 +738,11 @@ private struct Home: View {
 @MainActor
 private struct ResearchHub: View {
     @ObservedObject var workspace: Workspace
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
         NavigationStack {
             List {
-                Section("Assistant") {
-                    link(.history, icon: "bubble.left.and.text.bubble.right")
-                }
                 Section("Mercados e investigación") {
                     link(.radar, icon: "scope")
                     link(.watchlist, icon: "list.bullet")
@@ -736,7 +773,6 @@ private struct ResearchHub: View {
                 }
             }
             .navigationTitle("Explorar")
-            .toolbar { Button("Cerrar") { dismiss() } }
         }
         .privacySensitive()
         .overlay {
@@ -766,22 +802,18 @@ private struct SectionPage: View {
 
     var body: some View {
         List {
-            if section == .history {
-                Section {
-                    TextField("Pregunta al Assistant", text: $draft, axis: .vertical)
-                        .lineLimit(2...4)
-                        .disabled(busy)
-                    Button("Enviar", systemImage: "arrow.up.circle") { send() }
-                        .disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                  || draft.utf16.count > 600)
-                }
+            if let data {
+                if section == .history { conversation(data.rows) }
+                else { EvidenceRows(data: data) }
             }
-            if let data { EvidenceRows(data: data) }
             if busy { ProgressView() }
             if let error {
                 Text(error).foregroundStyle(.secondary)
                 Button("Actualizar") { Task { await refresh() } }.disabled(busy)
             }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if section == .history { composer }
         }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(section.title)
@@ -807,6 +839,57 @@ private struct SectionPage: View {
                         data = try await workspace.section(section)
                     }
                 }
+            }
+        }
+    }
+
+    private var composer: some View {
+        HStack(alignment: .bottom, spacing: 10) {
+            TextField("Escribe tu pregunta", text: $draft, axis: .vertical)
+                .lineLimit(1...4)
+                .padding(12)
+                .background(Color.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 16))
+                .disabled(busy)
+            Button {
+                send()
+            } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 30))
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Enviar pregunta")
+            .disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                      || draft.utf16.count > 600)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(.regularMaterial)
+    }
+
+    private func conversation(_ rows: [WorkspaceSection.Row]) -> some View {
+        Group {
+            if rows.isEmpty {
+                ContentUnavailableView("Sin mensajes", systemImage: "bubble.left.and.text.bubble.right",
+                                       description: Text("Escribe una pregunta para empezar."))
+            }
+            ForEach(Array(rows.reversed().enumerated()), id: \.offset) { item in
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(item.element.title)
+                        .padding(12)
+                        .background(Color.accentColor.opacity(0.17), in: RoundedRectangle(cornerRadius: 16))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    if let reply = item.element.detail {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Assistant").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            Text(reply).textSelection(.enabled)
+                        }
+                        .padding(12)
+                        .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 16))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
             }
         }
     }
