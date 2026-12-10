@@ -1,6 +1,8 @@
 name: AxiomINT iPhone build
 
 on:
+  push:
+    tags: ['ios-update-*']
   workflow_dispatch:
     inputs:
       iphone:
@@ -13,7 +15,7 @@ permissions:
 
 jobs:
   build:
-    if: github.event.repository.private
+    if: github.event.repository.private && !github.event.deleted
     runs-on: macos-15
     timeout-minutes: 12
     steps:
@@ -23,7 +25,7 @@ jobs:
           sparse-checkout: ios
       - name: Build native iOS app
         env:
-          BUILD_IPHONE: ${{ inputs.iphone }}
+          BUILD_IPHONE: ${{ github.event_name == 'push' || inputs.iphone }}
         run: |
           if [[ "$BUILD_IPHONE" == true ]]; then
             bash ios/build.sh "$RUNNER_TEMP/AxiomINT-unsigned.ipa"
@@ -31,7 +33,7 @@ jobs:
             bash ios/build.sh
           fi
       - name: Keep unsigned iPhone package in this private repository
-        if: inputs.iphone
+        if: github.event_name == 'push' || inputs.iphone
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: AxiomINT-iPhone-unsigned
@@ -40,7 +42,7 @@ jobs:
           retention-days: 7
 
   deliver:
-    if: inputs.iphone && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' || (inputs.iphone && github.ref == 'refs/heads/main')
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 4

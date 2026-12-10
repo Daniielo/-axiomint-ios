@@ -25,12 +25,14 @@ Si no tienes Mac propio, puedes firmar el IPA localmente desde Windows mediante 
 
 ## Actualizaciones sin descargar ZIP
 
-Lanza **AxiomINT iPhone build** desde `main` con la casilla de iPhone físico. Al terminar, GitHub guarda el IPA y la huella en la rama privada `ios-delivery`. No es necesario descargar ni adjuntar el artefacto ZIP. El mantenedor importa el binario con el acceso Git ya configurado en Contabo:
+Para publicar una actualización, el mantenedor comprueba que la compilación cabe en la cuota incluida de Actions y envía una etiqueta nueva `ios-update-*` apuntando al commit actual de `main` en el repositorio privado de la app. Los commits normales no disparan compilaciones. **AxiomINT iPhone build** conserva la opción manual de iPhone físico como respaldo.
+
+Al terminar, GitHub guarda el IPA y la huella en la rama privada `ios-delivery`. No es necesario descargar ni adjuntar el artefacto ZIP. El mantenedor importa el binario con el acceso Git ya configurado en Contabo:
 
 ```bash
 python3 -B ios/distribution/import_delivery.py /ruta/repo-privado /ruta/catalogo 'https://equipo.tailnet.ts.net:8443'
 ```
 
-La importación exige que el build corresponda al commit actual de `main` y comprueba la huella, el identificador y el número de compilación del IPA. Conserva las versiones previas y reemplaza el catálogo al final. El listener está separado de la web existente y se expone **solo al tailnet con acceso limitado al Owner**, nunca por Funnel ni en un repositorio público. La puesta en cola e importación se ensayan en aislamiento; la primera entrega real requiere un nuevo build de GitHub.
+La importación exige que el build corresponda al commit actual de `main` y comprueba la huella, el identificador y el número de compilación del IPA. Conserva las versiones previas y reemplaza el catálogo al final. El listener está separado de la web existente y se expone **solo al tailnet con acceso limitado al Owner**, nunca por Funnel ni en un repositorio público. El build 9.1 se importó directamente desde el repositorio privado a Contabo; queda pendiente probar el disparador por etiqueta en una próxima entrega.
 
 En el iPhone, agrega el enlace terminado en `/source.json` una sola vez en **AltStore → Browse → Sources**. Después de que Contabo importe cada compilación, basta con actualizar AxiomINT en AltStore. La firma/renovación sigue dependiendo de AltServer.
