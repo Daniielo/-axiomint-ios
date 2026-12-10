@@ -2,6 +2,19 @@ import Charts
 import Foundation
 import SwiftUI
 
+private func dateLabel(_ raw: String?) -> String {
+    guard let raw, let date = parseDate(raw) else { return "No disponible" }
+    return date.formatted(date: .abbreviated, time: .shortened)
+}
+
+private func parseDate(_ raw: String) -> Date? {
+    let parser = ISO8601DateFormatter()
+    parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = parser.date(from: raw) { return date }
+    parser.formatOptions = [.withInternetDateTime]
+    return parser.date(from: raw)
+}
+
 private struct Overview: Decodable {
     struct Market: Decodable {
         let nextOpen: String?
@@ -487,26 +500,44 @@ private struct Home: View {
             if let finance = workspace.finance {
                 Text("Alpaca \(workspace.mode.title)").font(.subheadline).foregroundStyle(.secondary)
                 portfolioCard(finance)
-                Button {
-                    screen = .portfolio
-                } label: {
-                    Label("Ver cartera y movimientos", systemImage: "arrow.up.right")
-                        .frame(maxWidth: .infinity, minHeight: 30)
-                }
-                .buttonStyle(.bordered)
-                .tint(mint)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 12)], spacing: 12) {
+                shortcut("Cartera", icon: "chart.pie", destination: .portfolio)
+                shortcut("Assistant", icon: "bubble.left.and.text.bubble.right", destination: .assistant)
+                shortcut("Aprobaciones", icon: "checkmark.shield", destination: .approvals)
+                shortcut("Explorar", icon: "square.grid.2x2", destination: .explore)
             }
             operations
         }
     }
 
+    private func shortcut(_ title: String, icon: String, destination: Screen) -> some View {
+        Button {
+            screen = destination
+        } label: {
+            VStack(alignment: .leading, spacing: 10) {
+                Image(systemName: icon).font(.title3).foregroundStyle(mint)
+                    .accessibilityHidden(true)
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 80, alignment: .leading)
+            .background(panel, in: RoundedRectangle(cornerRadius: 16))
+            .contentShape(RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
+    }
+
     private var header: some View {
         HStack(spacing: 12) {
-            Image(systemName: "waveform.path")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(ink)
-                .frame(width: 40, height: 40)
-                .background(mint, in: RoundedRectangle(cornerRadius: 12))
+            Image("BrandMark")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 42, height: 42)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12).strokeBorder(mint.opacity(0.35))
+                }
                 .accessibilityHidden(true)
             Text("AxiomINT").font(.title2.bold())
                 .accessibilityAddTraits(.isHeader)
@@ -763,18 +794,7 @@ private struct Home: View {
         }
     }
 
-    private func dateLabel(_ raw: String?) -> String {
-        guard let raw, let date = parseDate(raw) else { return "No disponible" }
-        return date.formatted(date: .abbreviated, time: .shortened)
-    }
 
-    private func parseDate(_ raw: String) -> Date? {
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = parser.date(from: raw) { return date }
-        parser.formatOptions = [.withInternetDateTime]
-        return parser.date(from: raw)
-    }
 }
 
 @MainActor
@@ -838,15 +858,27 @@ private struct SectionPage: View {
     @State private var confirmingDelete = false
 
     var body: some View {
-        List {
-            if let data {
-                if section == .history { conversation(data.rows) }
-                else { EvidenceRows(data: data) }
+        ScrollViewReader { scroll in
+            List {
+                if let data {
+                    if section == .history { conversation(data.rows) }
+                    else { EvidenceRows(data: data) }
+                }
+                if busy { ProgressView() }
+                if section == .history {
+                    Color.clear.frame(height: 1)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .accessibilityHidden(true)
+                        .id("latest-message")
+                }
+                if let error {
+                    Text(error).foregroundStyle(.secondary)
+                    Button("Actualizar") { Task { await refresh() } }.disabled(busy)
+                }
             }
-            if busy { ProgressView() }
-            if let error {
-                Text(error).foregroundStyle(.secondary)
-                Button("Actualizar") { Task { await refresh() } }.disabled(busy)
+            .onChange(of: data?.rows.first.map { [$0.title, $0.at ?? ""] }, initial: true) { _, _ in
+                if section == .history { scroll.scrollTo("latest-message", anchor: .bottom) }
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -1092,14 +1124,18 @@ private struct TrialStatusPage: View {
                 Text("Una compra técnica. No autoriza ventas ni compras futuras.")
             }
             if let status {
-                Section("Propuesta") {
-                    LabeledContent("Ejecutor", value: status.armed ? "Armado" : "Desarmado")
-                    if let proposal = status.proposal {
-                        proposalRows(proposal, armed: status.armed)
-                    } else {
-                        Text("No hay una propuesta disponible.")
+                if let proposal = status.proposal {
+                    Section {
+                        orderSummary(proposal)
                     }
+                    Section("Detalles de la orden") {
+                        proposalRows(proposal, armed: status.armed)
+                    }
+                } else {
+                    ContentUnavailableView("Sin propuesta", systemImage: "checkmark.shield",
+                                           description: Text("Las propuestas vigentes aparecerán aquí."))
                 }
+                LabeledContent("Ejecutor", value: status.armed ? "Armado" : "Desarmado")
             } else if !failed {
                 ProgressView()
             }
@@ -1134,17 +1170,30 @@ private struct TrialStatusPage: View {
         }
     }
 
+    private func orderSummary(_ proposal: LiveTrialStatus.Proposal) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(label(proposal.state), systemImage: "circle.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(proposal.state == "pending" ? Color.orange : Color.secondary)
+            Text("Compra de \(proposal.symbol)").font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
+            Text(money(proposal.totalCents)).font(.largeTitle.monospacedDigit().weight(.semibold))
+                .accessibilityLabel("Máximo con cargos")
+                .accessibilityValue(money(proposal.totalCents))
+            Text("Total máximo, cargos incluidos").font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     @ViewBuilder
     private func proposalRows(_ proposal: LiveTrialStatus.Proposal, armed: Bool) -> some View {
-        LabeledContent("Símbolo", value: proposal.symbol)
-        LabeledContent("Estado", value: label(proposal.state))
         LabeledContent("Cantidad", value: proposal.qty)
         LabeledContent("Límite por acción", value: "USD \(proposal.limit)")
         LabeledContent("Cargos reservados", value: money(proposal.feeCents))
-        LabeledContent("Máximo con cargos", value: money(proposal.totalCents))
-        LabeledContent("Vence", value: proposal.expires)
-        LabeledContent("Cotización · Alpaca IEX", value: proposal.quoteAt)
-        LabeledContent("Comprobación de fondos", value: proposal.fundsAsOf)
+        LabeledContent("Vence", value: dateLabel(proposal.expires))
+        LabeledContent("Cotización · Alpaca IEX", value: dateLabel(proposal.quoteAt))
+        LabeledContent("Comprobación de fondos", value: dateLabel(proposal.fundsAsOf))
         if let observation = proposal.observation {
             if let qty = observation.filledQty {
                 LabeledContent("Cantidad ejecutada", value: qty)
